@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import socket
+from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, patch
 
 import homeassistant.components.http as _ha_http
 import pytest
+from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.wardrowbe.const import (
@@ -41,6 +43,14 @@ if not hasattr(_ha_http, "start_http_server_and_save_config"):
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Enable loading of the wardrowbe custom integration in tests."""
+
+
+@pytest.fixture(autouse=True)
+def public_dns(hass: HomeAssistant) -> Generator[AsyncMock]:
+    """Resolve test hosts like img.test to a public address for add_item's URL check."""
+    resolved = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+    with patch.object(hass.loop, "getaddrinfo", AsyncMock(return_value=resolved)) as mock:
+        yield mock
 
 
 @pytest.fixture

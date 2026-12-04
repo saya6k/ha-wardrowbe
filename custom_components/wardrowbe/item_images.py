@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from ipaddress import ip_address
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from yarl import URL
 
 from .api import WardrowbeApiError, WardrowbeClient
 from .const import (
@@ -38,6 +40,11 @@ IMAGE_TYPES = {
 _EXTENSIONS = {content_type: ext for ext, content_type in reversed(IMAGE_TYPES.items())}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _DOWNLOAD_TIMEOUT = 60
+_MAX_REDIRECTS = 5
+_REDIRECTS = {301, 302, 303, 307, 308}
+# What aiohttp reports when a server sends no Content-Type, and the generic
+# types servers often use for images.
+_GENERIC_TYPES = {"application/octet-stream", "binary/octet-stream"}
 
 # (body, filename, content type)
 type Image = tuple[bytes, str, str]
@@ -76,33 +83,68 @@ async def async_read_image_file(hass: HomeAssistant, path: str) -> Image:
     return body, os.path.basename(path), content_type
 
 
-async def async_download_image(hass: HomeAssistant, url: str) -> Image:
-    url_path = PurePosixPath(urlsplit(url).path)
+async def _async_check_url(hass: HomeAssistant, url: str) -> None:
+    """Refuse a URL on the local network unless allowlist_external_urls lists it.
+
+    The URL can come from an LLM, so without this a prompt injection could make
+    Home Assistant fetch from the LAN and upload what it gets to Wardrowbe.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ServiceValidationError(f"{url} is not an http or https URL")
+    if hass.config.is_allowed_external_url(url):
+        return
     try:
-        async with async_get_clientsession(hass).get(
-            url, timeout=aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT)
-        ) as resp:
-            if resp.status != 200:
-                raise HomeAssistantError(f"Downloading {url} failed: HTTP {resp.status}")
-            # Servers often send images as application/octet-stream, so fall
-            # back to the extension in the URL.
-            content_type = (
-                resp.content_type
-                if resp.content_type in _EXTENSIONS
-                else IMAGE_TYPES.get(url_path.suffix.lower())
-            )
-            if content_type is None:
-                raise _unsupported(url)
-            body = bytearray()
-            async for chunk in resp.content.iter_chunked(64 * 1024):
-                body.extend(chunk)
-                if len(body) > MAX_UPLOAD_BYTES:
-                    raise _too_large(url)
+        addresses = [ip_address(parts.hostname)]
+    except ValueError:
+        try:
+            infos = await hass.loop.getaddrinfo(parts.hostname, None)
+        except OSError as err:
+            raise HomeAssistantError(f"Downloading {url} failed: {err}") from err
+        addresses = [ip_address(info[4][0]) for info in infos]
+    if not all(address.is_global for address in addresses):
+        raise ServiceValidationError(
+            f"{url} is on your local network; list it in allowlist_external_urls to allow it"
+        )
+
+
+async def async_download_image(hass: HomeAssistant, url: str) -> Image:
+    session = async_get_clientsession(hass)
+    timeout = aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT)
+    try:
+        # Redirects are followed by hand so every hop gets checked.
+        for _ in range(_MAX_REDIRECTS + 1):
+            await _async_check_url(hass, url)
+            async with session.get(url, timeout=timeout, allow_redirects=False) as resp:
+                if resp.status in _REDIRECTS and (location := resp.headers.get("Location")):
+                    url = str(URL(url).join(URL(location)))
+                    continue
+                if resp.status != 200:
+                    raise HomeAssistantError(f"Downloading {url} failed: HTTP {resp.status}")
+                url_path = PurePosixPath(urlsplit(url).path)
+                # Servers often send images as application/octet-stream, so fall
+                # back to the extension in the URL. Any other type (an HTML
+                # login page, say) is not an image.
+                if resp.content_type in _EXTENSIONS:
+                    content_type: str | None = resp.content_type
+                elif resp.content_type in _GENERIC_TYPES:
+                    content_type = IMAGE_TYPES.get(url_path.suffix.lower())
+                else:
+                    content_type = None
+                if content_type is None:
+                    raise _unsupported(url)
+                body = bytearray()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    body.extend(chunk)
+                    if len(body) > MAX_UPLOAD_BYTES:
+                        raise _too_large(url)
+                # Wardrowbe reads the format from the file name, so it must
+                # match the type.
+                filename = f"{url_path.stem or 'image'}{_EXTENSIONS[content_type]}"
+                return bytes(body), filename, content_type
     except (aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(f"Downloading {url} failed: {err}") from err
-    # Wardrowbe reads the format from the file name, so it must match the type.
-    filename = f"{url_path.stem or 'image'}{_EXTENSIONS[content_type]}"
-    return bytes(body), filename, content_type
+    raise HomeAssistantError(f"Downloading {url} failed: too many redirects")
 
 
 
