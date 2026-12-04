@@ -340,12 +340,15 @@ async def test_client_sends_the_photo_as_multipart(
     aioclient_mock.post(
         f"{host}{API_AUTH_SYNC}", json={"access_token": "jwt", "expires_in": 100000}
     )
-    aioclient_mock.post(f"{host}{API_ITEMS}", json={"id": "new"})
+    aioclient_mock.post(
+        f"{host}{API_ITEMS}", json={"id": "new", "image_url": "/api/v1/images/a.png"}
+    )
     client = WardrowbeClient(async_get_clientsession(hass), host, DevTokenProvider("u"))
 
     result = await client.async_create_item(PNG, "a.png", "image/png", {"name": "Tee"})
 
-    assert result == {"id": "new"}
+    # Image paths come back resolved, like every other item the client returns.
+    assert result == {"id": "new", "image_url": f"{host}/api/v1/images/a.png"}
     sent = next(c[2] for c in aioclient_mock.mock_calls if c[1].path == API_ITEMS)
     fields = {f[0]["name"]: (f[0].get("filename"), f[2]) for f in sent._fields}
     assert fields == {"image": ("a.png", PNG), "name": (None, "Tee")}

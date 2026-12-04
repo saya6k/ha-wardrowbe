@@ -12,7 +12,8 @@ on:
   # the autolabeler never runs, so every release would default to patch. Plain
   # pull_request, not pull_request_target: GitHub blocks pull_request_target in
   # public repos by default since 2026-12-02 (every run became a
-  # startup_failure). Fork PRs get a read-only token and stay unlabeled.
+  # startup_failure). Fork PRs get a read-only token, so the jobs below skip
+  # them (they would fail with 403) and they stay unlabeled.
   pull_request:
     types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
@@ -43,7 +44,9 @@ jobs:
   # `autolabeler:` config so both stay in sync.
   autolabel:
     name: Label PR from its title
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -83,7 +86,10 @@ jobs:
   draft:
     name: Draft stable release
     needs: [autolabel]
-    if: always()
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: release-drafter/release-drafter@v7
