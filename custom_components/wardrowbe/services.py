@@ -157,7 +157,7 @@ SCHEMA_RESTORE = _BASE_SCHEMA.extend({vol.Required(ATTR_ITEM_ID): cv.string})
 SCHEMA_ADD_ITEM = vol.All(
     _BASE_SCHEMA.extend(
         {
-            vol.Exclusive(ATTR_IMAGE_PATH, "image"): cv.string,
+            vol.Exclusive(ATTR_IMAGE_PATH, "image"): vol.All(cv.string, vol.Length(min=1)),
             vol.Exclusive(ATTR_IMAGE_URL, "image"): cv.url,
             vol.Optional(ATTR_TYPE): cv.string,
             vol.Optional(ATTR_NAME): cv.string,

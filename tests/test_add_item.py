@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -101,7 +102,12 @@ async def test_url_filename_follows_the_served_type(
 
 @pytest.mark.parametrize(
     ("headers", "url"),
-    [({"Content-Type": "image/gif"}, "https://img.test/a.gif"), ({}, "https://img.test/a")],
+    [
+        ({"Content-Type": "image/gif"}, "https://img.test/a.gif"),
+        ({}, "https://img.test/a"),
+        # A login wall or soft 404 behind an image-looking URL.
+        ({"Content-Type": "text/html"}, "https://img.test/a.jpg"),
+    ],
 )
 async def test_url_that_is_not_a_supported_image_is_refused(
     hass: HomeAssistant,
@@ -117,6 +123,107 @@ async def test_url_that_is_not_a_supported_image_is_refused(
     with pytest.raises(ServiceValidationError):
         await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: url})
     mock_client.async_create_item.assert_not_awaited()
+
+
+async def test_redirect_is_followed_and_named_after_its_target(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        "https://short.test/abc", status=302, headers={"Location": "https://cdn.test/shirt.webp"}
+    )
+    aioclient_mock.get(
+        "https://cdn.test/shirt.webp",
+        content=PNG,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: "https://short.test/abc"})
+
+    mock_client.async_create_item.assert_awaited_once_with(PNG, "shirt.webp", "image/webp", {})
+
+
+async def test_redirect_loop_gives_up(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        "https://img.test/a.png", status=302, headers={"Location": "/a.png"}
+    )
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    with pytest.raises(HomeAssistantError, match="too many redirects"):
+        await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: "https://img.test/a.png"})
+
+
+@pytest.mark.parametrize(
+    "url", ["http://192.168.1.50/snap.jpg", "http://127.0.0.1:8123/a.png", "http://[::1]/a.png"]
+)
+async def test_local_network_url_is_refused(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+    url: str,
+) -> None:
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    with pytest.raises(ServiceValidationError, match="allowlist_external_urls"):
+        await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: url})
+    assert aioclient_mock.call_count == 0
+
+
+async def test_host_resolving_to_the_local_network_is_refused(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+    public_dns: AsyncMock,
+) -> None:
+    public_dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))]
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    with pytest.raises(ServiceValidationError, match="allowlist_external_urls"):
+        await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: "https://camera.test/a.png"})
+    assert aioclient_mock.call_count == 0
+
+
+async def test_redirect_into_the_local_network_is_refused(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        "https://img.test/a.png", status=302, headers={"Location": "http://127.0.0.1/a.png"}
+    )
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    with pytest.raises(ServiceValidationError, match="allowlist_external_urls"):
+        await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: "https://img.test/a.png"})
+    assert aioclient_mock.call_count == 1
+
+
+async def test_allowlisted_local_url_is_downloaded(
+    hass: HomeAssistant,
+    dev_mode_entry: MockConfigEntry,
+    mock_client: AsyncMock,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    aioclient_mock.get(
+        "http://192.168.1.50/snap.jpg", content=PNG, headers={"Content-Type": "image/jpeg"}
+    )
+    hass.config.allowlist_external_urls = {"http://192.168.1.50/"}
+    await _setup(hass, dev_mode_entry, mock_client)
+
+    await _add(hass, dev_mode_entry, **{ATTR_IMAGE_URL: "http://192.168.1.50/snap.jpg"})
+
+    mock_client.async_create_item.assert_awaited_once_with(PNG, "snap.jpg", "image/jpeg", {})
 
 
 async def test_url_download_is_capped(
@@ -195,7 +302,11 @@ async def test_file_that_is_too_large_or_missing_is_refused(
 
 @pytest.mark.parametrize(
     "data",
-    [{}, {ATTR_IMAGE_PATH: "/a.jpg", ATTR_IMAGE_URL: "https://img.test/a.jpg"}],
+    [
+        {},
+        {ATTR_IMAGE_PATH: "/a.jpg", ATTR_IMAGE_URL: "https://img.test/a.jpg"},
+        {ATTR_IMAGE_PATH: ""},
+    ],
 )
 async def test_exactly_one_image_source_is_required(
     hass: HomeAssistant, dev_mode_entry: MockConfigEntry, mock_client: AsyncMock, data: dict
@@ -212,7 +323,9 @@ async def test_duplicate_photo_is_a_validation_error(
     mock_client: AsyncMock,
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
-    aioclient_mock.get("https://img.test/a.png", content=PNG)
+    aioclient_mock.get(
+        "https://img.test/a.png", content=PNG, headers={"Content-Type": "image/png"}
+    )
     await _setup(hass, dev_mode_entry, mock_client)
     mock_client.async_create_item.side_effect = WardrowbeApiError("dup", status=409)
 
