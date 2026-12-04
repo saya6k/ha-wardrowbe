@@ -431,7 +431,10 @@ class WardrowbeClient:
                 data.add_field(key, value)
             return data
 
-        return await self._request("POST", API_ITEMS, form=form)
+        result = await self._request("POST", API_ITEMS, form=form)
+        if isinstance(result, dict):
+            _resolve_image_urls(result, self._host, self._entry_id, self._sign_path)
+        return result
 
     async def async_test_notification(self, setting_id: str) -> dict[str, Any]:
         return await self._request(
