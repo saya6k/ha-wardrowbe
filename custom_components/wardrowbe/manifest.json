@@ -8,6 +8,9 @@
     "@saya6k"
   ],
   "config_flow": true,
+  "connectivity": [
+    "network"
+  ],
   "dependencies": [
     "http"
   ],

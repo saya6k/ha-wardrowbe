@@ -1,7 +1,7 @@
 name: Release Drafter
 
 # Standalone (not a workflow_call reusable workflow, unlike validate.yml):
-# needs its own pull_request_target trigger for autolabeling, which reusable
+# needs its own pull_request trigger for autolabeling, which reusable
 # workflows invoked only via `uses:` from ci.yml cannot receive.
 # yamllint disable-line rule:truthy
 on:
@@ -9,10 +9,11 @@ on:
     branches: [main]
   # Label PRs from their Conventional-Commit title so the version-resolver can
   # pick the bump (feat -> minor; fix/chore/ci -> patch). Without a PR trigger
-  # the autolabeler never runs, so every release would default to patch. Uses
-  # pull_request_target so labeling works for fork PRs too; release-drafter only
-  # calls the API (no PR code is checked out).
-  pull_request_target:
+  # the autolabeler never runs, so every release would default to patch. Plain
+  # pull_request, not pull_request_target: GitHub blocks pull_request_target in
+  # public repos by default since 2026-12-02 (every run became a
+  # startup_failure). Fork PRs get a read-only token and stay unlabeled.
+  pull_request:
     types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
 
@@ -42,7 +43,7 @@ jobs:
   # `autolabeler:` config so both stay in sync.
   autolabel:
     name: Label PR from its title
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -92,7 +93,7 @@ jobs:
   draft-prerelease:
     name: Draft prerelease (rc)
     # PR events are only for autolabeling, which the stable job already does.
-    if: github.event_name != 'pull_request_target'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: release-drafter/release-drafter@v7
