@@ -15,6 +15,13 @@
 !/.gitignore
 !/LICENSE
 !/README.md
+!/README.de.md
+!/README.fr.md
+!/README.it.md
+!/README.ja.md
+!/README.ko.md
+!/README.zh-Hans.md
+!/README.zh-Hant.md
 !/hacs.json
 !/zensical.en.toml
 !/zensical.ko.toml
